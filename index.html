@@ -35,6 +35,7 @@
   .hint{font-size:13px;color:var(--sub)}
   #reader{position:relative;width:100%;aspect-ratio:4/3;border-radius:12px;overflow:hidden;background:#111}
   #reader video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  #reader canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
   #reader .guide{position:absolute;left:5%;right:5%;top:25%;bottom:25%;border:2px solid rgba(255,255,255,.9);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35);pointer-events:none}
   #reader .off{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#cfd3da;font-size:14px}
   #reader.flash .guide{border-color:#2ecc71;border-width:4px;box-shadow:0 0 0 999px rgba(20,120,60,.45)}
@@ -49,7 +50,6 @@
   .zoom{display:flex;align-items:center;gap:10px;margin-top:10px}
   .zoom input{flex:1;padding:0;border:0;accent-color:var(--accent)}
   .scanbar button{flex:1}
-  #btnTorch.on{background:#ffd84d;color:#1d1f23}
   .last{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg);font-size:14px;min-height:42px;display:flex;align-items:center;gap:8px}
   .last b{font-family:ui-monospace,Menlo,monospace;font-size:15px}
   .row2{display:flex;gap:8px;align-items:stretch}
@@ -105,11 +105,10 @@
 
   <!-- 스캔 -->
   <section class="card" id="tab-scan">
-    <div id="reader"><video id="vid" playsinline muted></video><div class="guide"></div><div class="off" id="camOff">카메라가 꺼져 있어요</div><div class="hit" id="hit"><div class="ok">✓ 인식됨</div><div class="c" id="hitCode"></div><div class="t" id="hitTotal"></div></div></div>
+    <div id="reader"><video id="vid" playsinline muted></video><canvas id="view" class="hidden"></canvas><div class="guide"></div><div class="off" id="camOff">카메라가 꺼져 있어요</div><div class="hit" id="hit"><div class="ok">✓ 인식됨</div><div class="c" id="hitCode"></div><div class="t" id="hitTotal"></div></div></div>
     <div class="zoom hidden" id="zoomBox"><span class="hint">확대</span><input type="range" id="zoom" min="1" max="1" step="0.1" value="1"><span class="hint" id="zoomVal">1.0x</span></div>
     <div class="scanbar">
       <button class="primary" id="btnScan">카메라 켜기</button>
-      <button class="hidden" id="btnTorch" aria-pressed="false">손전등 켜기</button>
     </div>
     <div class="last" id="lastScan"><span class="hint">바코드 전체가 네모 칸 안에 들어오게 비추면 자동으로 등록돼요.</span></div>
   </section>
@@ -480,13 +479,63 @@
     }
     return img;
   }
-  function grab(v, center){
+  // ---------- 카메라 화면 ----------
+  // 기기마다 카메라 영상이 가로·세로로 제각각 들어오고, 양옆이 검은 채로 들어오는 경우도 있음.
+  // video를 그대로 보여주지 않고, 실제 영상 부분만 4:3으로 잘라 화면에 직접 그려 항상 꽉 차게 함.
+  // 판독(grab)도 같은 영역을 쓰므로 네모 칸에 보이는 것 = 읽는 것.
+  const view = $('view'), vx = view.getContext('2d');
+  const probe = document.createElement('canvas'); probe.width = probe.height = 100;
+  const px = probe.getContext('2d', { willReadFrequently: true });
+  let bars = { x: 0, y: 0 }, barsSeen = '', barsDim = '', barsAt = 0, raf = 0;
+  // 한 방향으로 양 끝에 똑같이 붙은 완전히 검은 띠의 비율(%)
+  function edge(max){
+    let l = 0, h = 0;
+    while (l < 50 && max[l] <= 12) l++;
+    while (h < 50 && max[99 - h] <= 12) h++;
+    return l < 50 && l >= 4 && h >= 4 && Math.abs(l - h) <= 2 && l <= 40 ? Math.max(l, h) + 1 : 0;
+  }
+  function findBars(v){
+    const dim = v.videoWidth + 'x' + v.videoHeight, now = Date.now();
+    if (dim !== barsDim) { barsDim = dim; bars = { x: 0, y: 0 }; barsSeen = ''; barsAt = 0; }
+    if (now - barsAt < 300) return;
+    barsAt = now;
+    px.drawImage(v, 0, 0, 100, 100);
+    const d = px.getImageData(0, 0, 100, 100).data, col = new Uint8Array(100), row = new Uint8Array(100);
+    for (let y = 0, i = 0; y < 100; y++) for (let x = 0; x < 100; x++, i += 4) {
+      const m = Math.max(d[i], d[i+1], d[i+2]);
+      if (m > col[x]) col[x] = m;
+      if (m > row[y]) row[y] = m;
+    }
+    const f = { x: edge(col), y: edge(row) }, key = f.x + ',' + f.y;
+    if (key === barsSeen) bars = f; // 두 번 연속 같을 때만 반영
+    barsSeen = key;
+  }
+  // 화면에 보이는 영역 (영상 좌표)
+  function visible(v){
     const vw = v.videoWidth, vh = v.videoHeight;
-    let sx = 0, sy = 0, sw = vw, sh = vh;
-    if (center) { sw = Math.round(vw * 0.7); sh = Math.round(vh * 0.5); sx = Math.round((vw - sw) / 2); sy = Math.round((vh - sh) / 2); }
-    const scale = center ? 1 : Math.min(1, 1920 / Math.max(vw, vh));
+    const cw = vw * (1 - bars.x / 50), ch = vh * (1 - bars.y / 50);
+    const w = Math.min(cw, ch * 4 / 3), h = w * 3 / 4;
+    return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
+  }
+  function draw(){
+    if (!scanning) return;
+    const v = $('vid');
+    if (v.readyState >= 2 && v.videoWidth) {
+      findBars(v);
+      const a = visible(v);
+      const w = Math.round(view.clientWidth * Math.min(window.devicePixelRatio || 1, 2)), h = Math.round(w * 3 / 4);
+      if (w && (view.width !== w || view.height !== h)) { view.width = w; view.height = h; }
+      vx.drawImage(v, a.x, a.y, a.w, a.h, 0, 0, view.width, view.height);
+    }
+    raf = requestAnimationFrame(draw);
+  }
+  // center: 네모 칸(좌우 5%, 위아래 25% 안쪽)보다 살짝 넓은 영역만 고해상도로
+  function grab(v, center){
+    const a = visible(v);
+    const sw = center ? a.w * 0.96 : a.w, sh = center ? a.h * 0.6 : a.h;
+    const scale = center ? 1 : Math.min(1, 1920 / a.w);
     cv.width = Math.round(sw * scale); cv.height = Math.round(sh * scale);
-    cx.drawImage(v, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
+    cx.drawImage(v, a.x + (a.w - sw) / 2, a.y + (a.h - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
     return cx.getImageData(0, 0, cv.width, cv.height);
   }
   async function tick(){
@@ -498,7 +547,7 @@
         const mode = fi++ % 4;
         // 안드로이드 크롬: 기기 내장 인식기(구글 ML Kit)도 함께 사용
         if (detector && mode % 2 === 0) {
-          try { const b = await detector.detect(v); if (b && b[0] && b[0].rawValue) candidate(b[0].rawValue, b[0].format, true); } catch(e) {}
+          try { grab(v, mode === 2); const b = await detector.detect(cv); if (b && b[0] && b[0].rawValue) candidate(b[0].rawValue, b[0].format, true); } catch(e) {}
         }
         let r = null;
         if (mode === 0) r = await decode(grab(v, false));
@@ -511,33 +560,6 @@
     }
     timer = setTimeout(tick, 40);
   }
-  // 카메라 설정은 새로 적용할 때 이전 값이 풀릴 수 있어 초점·확대·손전등을 항상 함께 적용
-  let camSet = {}, torchOn = false, torchBusy = false;
-  function applyCam(track, change){
-    const next = { ...camSet, ...change };
-    return track.applyConstraints({ advanced: [next] }).then(() => { camSet = next; });
-  }
-  function showTorch(on){
-    torchOn = on;
-    const b = $('btnTorch'); b.textContent = on ? '손전등 끄기' : '손전등 켜기';
-    b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
-  }
-  async function toggleTorch(){
-    const track = stream && stream.getVideoTracks()[0];
-    if (!track || torchBusy) return;
-    torchBusy = true;
-    const want = !torchOn;
-    try {
-      const c = track.getCapabilities ? track.getCapabilities() : {};
-      if (!c.torch) throw new Error('no torch');
-      await applyCam(track, { torch: want });
-      if (stream && stream.getVideoTracks()[0] === track) showTorch(want);
-    } catch(e) {
-      if (stream) toast(want ? '이 휴대폰이나 브라우저에서는 손전등을 켤 수 없어요.' : '손전등을 끄지 못했어요. 카메라를 끄면 함께 꺼져요.');
-    }
-    torchBusy = false;
-  }
-  $('btnTorch').addEventListener('click', toggleTorch);
   async function startScan(){
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('이 브라우저에서는 카메라를 쓸 수 없어요. https 주소로 열었는지 확인해 주세요.'); return; }
     $('btnScan').disabled = true;
@@ -546,14 +568,14 @@
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } } });
       const v = $('vid'); v.srcObject = stream; await v.play();
       const track = stream.getVideoTracks()[0];
-      try { const c = track.getCapabilities ? track.getCapabilities() : {}; if (c.focusMode && c.focusMode.includes('continuous')) await applyCam(track, { focusMode: 'continuous' }); } catch(e) {}
+      try { const c = track.getCapabilities ? track.getCapabilities() : {}; if (c.focusMode && c.focusMode.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch(e) {}
       // 확대: 지원하는 기기에서만 표시. 너무 가까이 대면 초점이 안 맞으니 조금 떨어져서 확대
       try {
         const c = track.getCapabilities ? track.getCapabilities() : {};
         if (c.zoom && c.zoom.max > c.zoom.min) {
           const z = $('zoom'); z.min = c.zoom.min; z.max = Math.min(c.zoom.max, 8); z.step = c.zoom.step || 0.1;
           const cur = (track.getSettings().zoom) || c.zoom.min; z.value = cur; $('zoomVal').textContent = (+cur).toFixed(1) + 'x';
-          z.oninput = () => { $('zoomVal').textContent = (+z.value).toFixed(1) + 'x'; applyCam(track, { zoom: +z.value }).catch(() => {}); };
+          z.oninput = () => { $('zoomVal').textContent = (+z.value).toFixed(1) + 'x'; track.applyConstraints({ advanced: [{ zoom: +z.value }] }).catch(() => {}); };
           $('zoomBox').classList.remove('hidden');
         }
       } catch(e) {}
@@ -565,7 +587,7 @@
           if (f.length) detector = new BarcodeDetector({ formats: f });
         }
       } catch(e) { detector = null; }
-      scanning = true; $('camOff').classList.add('hidden'); $('btnTorch').classList.remove('hidden'); $('btnScan').textContent = '카메라 끄기';
+      scanning = true; $('camOff').classList.add('hidden'); view.classList.remove('hidden'); draw(); $('btnScan').textContent = '카메라 끄기';
       tick();
     } catch (e) {
       toast('카메라를 켤 수 없어요. 브라우저의 카메라 권한을 확인해 주세요.');
@@ -574,9 +596,8 @@
     $('btnScan').disabled = false;
   }
   function stopScan(){
-    scanning = false; clearTimeout(timer);
+    scanning = false; clearTimeout(timer); cancelAnimationFrame(raf); view.classList.add('hidden'); barsDim = '';
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-    camSet = {}; showTorch(false); $('btnTorch').classList.add('hidden');
     $('vid').srcObject = null; $('camOff').classList.remove('hidden'); $('zoomBox').classList.add('hidden'); $('btnScan').textContent = '카메라 켜기';
   }
   $('btnScan').addEventListener('click', () => { unlockAudio(); scanning ? stopScan() : startScan(); });
