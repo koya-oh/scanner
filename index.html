@@ -776,7 +776,10 @@
     }).join(',')).join('\r\n');
     const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' });
     const d = new Date(), p = n => String(n).padStart(2, '0');
-    const name = `재물조사_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.csv`;
+    // 파일 이름에 조사한 장소를 넣음. 세 곳이 넘으면 첫 장소 외 N곳
+    const locs = [...new Set(rows().slice(1).map(r => String(r[0]).replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').trim().slice(0, 30)))];
+    const place = locs.length > 3 ? `${locs[0]}_외${locs.length - 1}곳` : locs.join('_');
+    const name = `재물조사_${place}_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.csv`;
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
