@@ -88,18 +88,40 @@
   .chips button{background:var(--bg);color:var(--text);border:1px solid var(--line);padding:11px 14px;max-width:100%;white-space:normal;word-break:break-word;text-align:left}
   .chips button.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
   #nmCode{font-family:ui-monospace,Menlo,monospace}
+  #home{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;justify-content:center;max-width:440px;margin:0 auto;padding:32px 24px calc(32px + env(safe-area-inset-bottom))}
+  #home h1{flex:none;font-size:28px;line-height:1.3;margin-bottom:28px}
+  #home label{display:block;font-size:15px;line-height:1.5;color:var(--sub);margin-bottom:10px}
+  #home input{padding:15px 16px;font-size:17px;border-radius:12px}
+  #home .primary{width:100%;padding:16px;font-size:17px;border-radius:12px;margin-top:12px}
+  #homePrev{margin-top:32px}
+  #homePrev .chips{margin:10px 0 0}
+  #work h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .last #btnPlus{margin-left:auto;padding:8px 14px;background:#1f9d55;color:#fff;flex:none}
+  .last b{min-width:0;word-break:break-word}
   .hidden{display:none!important}
 </style>
 </head>
 <body>
+<!-- 시작 화면 -->
+<section id="home">
+  <h1>재물조사 스캐너</h1>
+  <form id="homeForm" action="#">
+    <label for="loc">재물조사하실 공간의 이름을 적어 주세요</label>
+    <input id="loc" placeholder="예: 사회307" autocomplete="off" enterkeyhint="go">
+    <button class="primary" type="submit">시작하기</button>
+  </form>
+  <div id="homePrev" class="hidden">
+    <div class="hint">조사하던 공간 이어서 하기</div>
+    <div class="chips" id="homeChips"></div>
+  </div>
+</section>
+
+<div id="work" class="hidden">
 <header>
   <div class="hrow">
-    <h1>재물조사</h1>
+    <h1 id="workLoc"></h1>
+    <button class="ghost" id="btnHome">공간 바꾸기</button>
     <button class="ghost" id="btnSettings" aria-label="설정">설정</button>
-  </div>
-  <div class="loc">
-    <label for="loc">위치</label>
-    <input id="loc" placeholder="예: 사회307" autocomplete="off">
   </div>
 </header>
 
@@ -165,6 +187,7 @@
     <button class="danger" id="btnResetMain" style="width:100%;margin-top:12px">전체 초기화</button>
   </section>
 </main>
+</div>
 
 <!-- 검증 글자 확인 -->
 <div class="modal" id="mCheck">
@@ -443,8 +466,33 @@
   }));
 
   // ---------- 위치 ----------
-  $('loc').value = state.loc || '';
-  $('loc').addEventListener('input', e => { state.loc = e.target.value; save(); });
+  // 시작 화면에서 공간을 정해야 스캔 화면으로 넘어감. 휴대폰 뒤로 가기로도 시작 화면에 돌아옴
+  function showHome(){
+    stopScan(); closeName('');
+    $('work').classList.add('hidden'); $('home').classList.remove('hidden');
+    $('loc').value = state.loc || '';
+    const cnt = new Map();
+    for (const x of [...state.codes, ...state.memos]) cnt.set(x.loc, (cnt.get(x.loc) || 0) + x.n);
+    $('homeChips').innerHTML = [...cnt].reverse().map(([l, n]) => `<button data-loc="${esc(l)}">${esc(l)} <span class="hint">${n}개</span></button>`).join('');
+    $('homePrev').classList.toggle('hidden', !cnt.size);
+    window.scrollTo(0, 0);
+  }
+  function startWork(loc){
+    loc = loc.trim();
+    if (!loc) { toast('공간 이름을 적어 주세요.'); $('loc').focus(); return; }
+    state.loc = loc; save();
+    $('loc').blur(); $('workLoc').textContent = loc;
+    $('home').classList.add('hidden'); $('work').classList.remove('hidden');
+    window.scrollTo(0, 0);
+    history.pushState({ work: 1 }, '');
+    resetLast(); lastVal = '';
+    document.querySelector('.tabs button[data-tab="scan"]').click();
+    unlockAudio(); startScan();
+  }
+  $('homeForm').addEventListener('submit', e => { e.preventDefault(); startWork($('loc').value); });
+  $('homeChips').addEventListener('click', e => { const b = e.target.closest('button'); if (b) startWork(b.dataset.loc); });
+  $('btnHome').addEventListener('click', () => history.back());
+  window.addEventListener('popstate', showHome);
 
   // ---------- 코드 입력 ----------
   function submitCode(){
@@ -497,8 +545,8 @@
   function candidate(text, fmt, strict){
     if (strict || (isC39(fmt) && c39HasCheck(text))) { onScan(text, fmt); return; }
     const now = Date.now();
-    if (pend.text === text && now - pend.at < 1500) { pend = { text: '', at: 0 }; onScan(text, fmt); }
-    else pend = { text, at: now };
+    if (pend.text === text && now - pend.at < 4000) { pend = { text: '', at: 0 }; onScan(text, fmt); }
+    else { pend = { text, at: now }; fi--; } // 바로 다음 화면을 같은 방식으로 다시 읽어 빠르게 확정
   }
 
   function onScan(text, fmt){
@@ -541,7 +589,8 @@
     $('hitTotal').textContent = r.total > 1 ? `합계 ${r.total}개` : '새로 등록';
     const rd = $('reader'); rd.classList.add('flash'); clearTimeout(hitT); hitT = setTimeout(() => rd.classList.remove('flash'), 1100);
     const last = $('lastScan'); last.classList.add('ok');
-    const show = nm => { last.innerHTML = `<span>✓ 등록</span><b>${esc(nm || r.code)}</b><span class="hint">합계 ${r.total}개</span>`; };
+    const show = nm => { last.innerHTML = `<span>✓</span><b>${esc(nm || r.code)}</b><span class="hint">합계 ${r.total}개</span><button id="btnPlus" aria-label="같은 재물 1개 더하기">+1</button>`;
+      $('btnPlus').onclick = () => { lastAt = Date.now(); commitScan(text, fmt); }; };
     show(r.name);
     if (!r.name) askName(r.code, show);
   }
@@ -561,7 +610,7 @@
   }
 
   // 프레임마다 처리 방식을 번갈아 적용 (학교 스티커처럼 로고가 겹친 바코드 대응)
-  //  0: 전체 화면 원본   1: 가운데 고해상도 + 로고 제거·검정 강조   2: 가운데 고해상도 원본   3: 전체 화면 + 로고 제거·검정 강조
+  //  모두 네모 칸 안만.  0: 축소 원본   1: 고해상도 + 로고 제거·검정 강조   2: 고해상도 원본   3: 축소 + 로고 제거·검정 강조
   let fi = 0, detector = null;
   function enhance(img){
     const d = img.data;
@@ -576,7 +625,7 @@
   // ---------- 카메라 화면 ----------
   // 기기마다 카메라 영상이 가로·세로로 제각각 들어오고, 양옆이 검은 채로 들어오는 경우도 있음.
   // video를 그대로 보여주지 않고, 실제 영상 부분만 4:3으로 잘라 화면에 직접 그려 항상 꽉 차게 함.
-  // 판독(grab)도 같은 영역을 쓰므로 네모 칸에 보이는 것 = 읽는 것.
+  // 판독(grab)도 같은 좌표를 쓰므로 네모 칸에 보이는 것 = 읽는 것.
   const view = $('view'), vx = view.getContext('2d');
   const probe = document.createElement('canvas'); probe.width = probe.height = 100;
   const px = probe.getContext('2d', { willReadFrequently: true });
@@ -623,11 +672,12 @@
     }
     raf = requestAnimationFrame(draw);
   }
-  // center: 네모 칸(좌우 5%, 위아래 25% 안쪽)보다 살짝 넓은 영역만 고해상도로
-  function grab(v, center){
+  // 네모 칸(.guide: 좌우 5%, 위아래 25% 안쪽)만 잘라서 판독. 칸 밖의 바코드는 읽지 않음
+  // hi: 원본 해상도, 아니면 줄여서 빠르게
+  function grab(v, hi){
     const a = visible(v);
-    const sw = center ? a.w * 0.96 : a.w, sh = center ? a.h * 0.6 : a.h;
-    const scale = center ? 1 : Math.min(1, 1920 / a.w);
+    const sw = a.w * 0.9, sh = a.h * 0.5;
+    const scale = hi ? 1 : Math.min(1, 1000 / sw);
     cv.width = Math.round(sw * scale); cv.height = Math.round(sh * scale);
     cx.drawImage(v, a.x + (a.w - sw) / 2, a.y + (a.h - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
     return cx.getImageData(0, 0, cv.width, cv.height);
@@ -743,13 +793,15 @@
     state.sound = state.sound === false; save(); render(); unlockAudio(); if (state.sound) beep();
   });
   $('btnRecentClear').addEventListener('click', () => { state.recent = []; save(); render(); toast('최근 재물 이름을 비웠어요.'); });
+  function resetLast(){
+    $('lastScan').classList.remove('ok');
+    $('lastScan').innerHTML = '<span class="hint">바코드 전체가 네모 칸 안에 들어오게 비추면 자동으로 등록돼요. 번호가 같은 재물이 여러 개면 한 번만 찍고 +1을 누르세요.</span>';
+  }
   function resetAll(){
-    confirmBox('전체 초기화할까요?', '모든 위치의 기록, 위치 입력, 검증 글자 설정이 지워져요. 최근 재물 이름 목록은 남아요. 되돌릴 수 없으니 필요하면 먼저 표 복사나 CSV로 내보내 주세요.', () => {
+    confirmBox('전체 초기화할까요?', '모든 공간의 기록, 공간 이름, 검증 글자 설정이 지워져요. 최근 재물 이름 목록은 남아요. 되돌릴 수 없으니 필요하면 먼저 표 복사나 CSV로 내보내 주세요.', () => {
       stopScan();
       state = { loc: '', codes: [], memos: [], check39: null, sound: state.sound, recent: state.recent };
-      save(); $('loc').value = ''; render();
-      $('lastScan').classList.remove('ok');
-      $('lastScan').innerHTML = '<span class="hint">바코드 전체가 네모 칸 안에 들어오게 비추면 자동으로 등록돼요.</span>';
+      save(); render(); history.back();
       toast('초기화했어요.');
     });
   }
@@ -769,6 +821,7 @@
   window.__jaemul = { commitScan, addCode, addMemo, c39HasCheck, onScan, decode, ensureZX, state: () => state, rows };
 
   render();
+  history.replaceState(null, ''); showHome();
 })();
 </script>
 </body>
