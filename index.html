@@ -49,6 +49,7 @@
   .zoom{display:flex;align-items:center;gap:10px;margin-top:10px}
   .zoom input{flex:1;padding:0;border:0;accent-color:var(--accent)}
   .scanbar button{flex:1}
+  #btnTorch.on{background:#ffd84d;color:#1d1f23}
   .last{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg);font-size:14px;min-height:42px;display:flex;align-items:center;gap:8px}
   .last b{font-family:ui-monospace,Menlo,monospace;font-size:15px}
   .row2{display:flex;gap:8px;align-items:stretch}
@@ -108,6 +109,7 @@
     <div class="zoom hidden" id="zoomBox"><span class="hint">확대</span><input type="range" id="zoom" min="1" max="1" step="0.1" value="1"><span class="hint" id="zoomVal">1.0x</span></div>
     <div class="scanbar">
       <button class="primary" id="btnScan">카메라 켜기</button>
+      <button class="hidden" id="btnTorch" aria-pressed="false">손전등 켜기</button>
     </div>
     <div class="last" id="lastScan"><span class="hint">바코드 전체가 네모 칸 안에 들어오게 비추면 자동으로 등록돼요.</span></div>
   </section>
@@ -509,6 +511,33 @@
     }
     timer = setTimeout(tick, 40);
   }
+  // 카메라 설정은 새로 적용할 때 이전 값이 풀릴 수 있어 초점·확대·손전등을 항상 함께 적용
+  let camSet = {}, torchOn = false, torchBusy = false;
+  function applyCam(track, change){
+    const next = { ...camSet, ...change };
+    return track.applyConstraints({ advanced: [next] }).then(() => { camSet = next; });
+  }
+  function showTorch(on){
+    torchOn = on;
+    const b = $('btnTorch'); b.textContent = on ? '손전등 끄기' : '손전등 켜기';
+    b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+  }
+  async function toggleTorch(){
+    const track = stream && stream.getVideoTracks()[0];
+    if (!track || torchBusy) return;
+    torchBusy = true;
+    const want = !torchOn;
+    try {
+      const c = track.getCapabilities ? track.getCapabilities() : {};
+      if (!c.torch) throw new Error('no torch');
+      await applyCam(track, { torch: want });
+      if (stream && stream.getVideoTracks()[0] === track) showTorch(want);
+    } catch(e) {
+      if (stream) toast(want ? '이 휴대폰이나 브라우저에서는 손전등을 켤 수 없어요.' : '손전등을 끄지 못했어요. 카메라를 끄면 함께 꺼져요.');
+    }
+    torchBusy = false;
+  }
+  $('btnTorch').addEventListener('click', toggleTorch);
   async function startScan(){
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { toast('이 브라우저에서는 카메라를 쓸 수 없어요. https 주소로 열었는지 확인해 주세요.'); return; }
     $('btnScan').disabled = true;
@@ -517,14 +546,14 @@
       stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } } });
       const v = $('vid'); v.srcObject = stream; await v.play();
       const track = stream.getVideoTracks()[0];
-      try { const c = track.getCapabilities ? track.getCapabilities() : {}; if (c.focusMode && c.focusMode.includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch(e) {}
+      try { const c = track.getCapabilities ? track.getCapabilities() : {}; if (c.focusMode && c.focusMode.includes('continuous')) await applyCam(track, { focusMode: 'continuous' }); } catch(e) {}
       // 확대: 지원하는 기기에서만 표시. 너무 가까이 대면 초점이 안 맞으니 조금 떨어져서 확대
       try {
         const c = track.getCapabilities ? track.getCapabilities() : {};
         if (c.zoom && c.zoom.max > c.zoom.min) {
           const z = $('zoom'); z.min = c.zoom.min; z.max = Math.min(c.zoom.max, 8); z.step = c.zoom.step || 0.1;
           const cur = (track.getSettings().zoom) || c.zoom.min; z.value = cur; $('zoomVal').textContent = (+cur).toFixed(1) + 'x';
-          z.oninput = () => { $('zoomVal').textContent = (+z.value).toFixed(1) + 'x'; track.applyConstraints({ advanced: [{ zoom: +z.value }] }).catch(() => {}); };
+          z.oninput = () => { $('zoomVal').textContent = (+z.value).toFixed(1) + 'x'; applyCam(track, { zoom: +z.value }).catch(() => {}); };
           $('zoomBox').classList.remove('hidden');
         }
       } catch(e) {}
@@ -536,7 +565,7 @@
           if (f.length) detector = new BarcodeDetector({ formats: f });
         }
       } catch(e) { detector = null; }
-      scanning = true; $('camOff').classList.add('hidden'); $('btnScan').textContent = '카메라 끄기';
+      scanning = true; $('camOff').classList.add('hidden'); $('btnTorch').classList.remove('hidden'); $('btnScan').textContent = '카메라 끄기';
       tick();
     } catch (e) {
       toast('카메라를 켤 수 없어요. 브라우저의 카메라 권한을 확인해 주세요.');
@@ -547,6 +576,7 @@
   function stopScan(){
     scanning = false; clearTimeout(timer);
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    camSet = {}; showTorch(false); $('btnTorch').classList.add('hidden');
     $('vid').srcObject = null; $('camOff').classList.remove('hidden'); $('zoomBox').classList.add('hidden'); $('btnScan').textContent = '카메라 켜기';
   }
   $('btnScan').addEventListener('click', () => { unlockAudio(); scanning ? stopScan() : startScan(); });
